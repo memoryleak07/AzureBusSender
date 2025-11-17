@@ -1,0 +1,580 @@
+﻿@page "/"
+@inject IDialogService DialogService
+@inject IServiceBusClientFactory ClientFactory
+@inject IJSRuntime JSRuntime
+@inject AppSettingsState SettingsState
+@using AzureBusSender.Components.Shared
+@using AzureBusSender.Factory
+@using AzureBusSender.Models
+@using AzureBusSender.Services
+@using Microsoft.FluentUI.AspNetCore.Components
+@using Microsoft.FluentUI.AspNetCore.Components.Icons
+@using Azure.Messaging.ServiceBus
+@using System.Text.Json
+@using System.Text.RegularExpressions
+
+<PageTitle>Service Bus Message Sender</PageTitle>
+
+<FluentStack Orientation="Orientation.Vertical" Style="height: 100vh; padding: 20px;">
+
+    <FluentToolbar>
+        <FluentButton OnClick="@(async () => await OpenPanelRightAsync())"
+                      IconStart="@(new Icons.Regular.Size20.ArrowCircleRight())"
+                      Appearance="Appearance.Accent">
+            Send message
+        </FluentButton>
+
+        <FluentButton OnClick="@(async () => await ReSendSelectedMessagesAsync())"
+                      Appearance="Appearance.Accent"
+                      IconStart="@(new Icons.Regular.Size20.Send())"
+                      Disabled="@(_isLoadingActive || (!_selectedActiveMessages.Any() && !_selectedDeadLetterMessages.Any()))">
+            Re-send Selected Messages
+        </FluentButton>
+
+        <FluentSpacer />
+
+        <MessageBarComponent StatusMessage="@_resultMessage" Intent="@_messageIntent" />
+
+    </FluentToolbar>
+
+    <FluentTabs Style="height: calc(100vh - 100px);">
+        <FluentTab Label="Active Messages" Id="tab-active">
+            <FluentStack Orientation="Orientation.Vertical" VerticalGap="16" Style="padding-top: 20px;">
+                @* Header with refresh and navigation *@
+                <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="12" VerticalAlignment="VerticalAlignment.Center">
+                    <FluentButton Appearance="Appearance.Accent"
+                                  IconStart="@(new Icons.Regular.Size20.ArrowSync())"
+                                  OnClick="@(async () => await RefreshActiveMessagesAsync())"
+                                  Disabled="_isLoadingActive">
+                        Refresh
+                    </FluentButton>
+
+                    <FluentSpacer />
+
+                    <FluentLabel>Items per page:</FluentLabel>
+                    <FluentNumberField Value="_activeMessages.Count()"
+                                       Disabled
+                                       Style="width: 100px;" />
+
+                    <FluentButton Appearance="Appearance.Outline"
+                                  IconStart="@(new Icons.Regular.Size20.ChevronLeft())"
+                                  OnClick="@(async () => await LoadPreviousActivePageAsync())"
+                                  Disabled="@(_isLoadingActive || _activePageIndex == 0)">
+                        Previous
+                    </FluentButton>
+
+                    <FluentLabel>Page @(_activePageIndex + 1)</FluentLabel>
+
+                    <FluentButton Appearance="Appearance.Outline"
+                                  IconEnd="@(new Icons.Regular.Size20.ChevronRight())"
+                                  OnClick="@(async () => await LoadNextActivePageAsync())"
+                                  Disabled="@(_isLoadingActive || !_hasMoreActiveMessages)">
+                        Next
+                    </FluentButton>
+                </FluentStack>
+
+                @if (_isLoadingActive)
+                {
+                    <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="12" VerticalAlignment="VerticalAlignment.Center" Style="padding: 40px;">
+                        <FluentProgressRing />
+                        <FluentLabel>Loading messages...</FluentLabel>
+                    </FluentStack>
+                }
+                else if (_activeMessages.Any())
+                {
+                    <FluentDataGrid Items="@_activeMessages"
+                                    Style="height: 500px; overflow: auto;">
+
+                        <SelectColumn TGridItem="ServiceBusMessageRecord"
+                                      SelectMode="DataGridSelectMode.Multiple"
+                                      SelectFromEntireRow="true"
+                                      @bind-SelectedItems="@_selectedActiveMessages" />
+
+                        <PropertyColumn Property="@(m => m.Timestamp)" Title="Timestamp" Sortable="true" Format="yyyy-MM-dd HH:mm:ss" />
+                        <PropertyColumn Property="@(m => m.MessageId)" Title="Message ID" Sortable="true" />
+                        <PropertyColumn Property="@(m => m.MessageType)" Title="Type" Sortable="true" />
+                        <PropertyColumn Property="@(m => m.DeliveryCount)" Title="Delivery Count" Sortable="true" />
+                        <TemplateColumn Title="Body Preview">
+                            @{
+                                var preview = context.Body.Length > 50 ? context.Body.Substring(0, 50) + "..." : context.Body;
+                            }
+                            @preview
+                        </TemplateColumn>
+                        <TemplateColumn Title="Actions">
+                            <FluentButton Appearance="Appearance.Lightweight"
+                                          IconStart="@(new Icons.Regular.Size20.Eye())"
+                                          @onclick="@(() => ViewMessageDetails(context))">
+                                View
+                            </FluentButton>
+                            <FluentButton Appearance="Appearance.Lightweight"
+                                          IconStart="@(new Icons.Regular.Size20.Send())"
+                                          @onclick="@(() => ReSendMessageAsync(context))">
+                                Send
+                            </FluentButton>
+                        </TemplateColumn>
+                    </FluentDataGrid>
+                }
+                else
+                {
+                    <FluentLabel Style="text-align: center; padding: 40px; color: var(--neutral-foreground-hint);">
+                        No active messages in the queue
+                    </FluentLabel>
+                }
+            </FluentStack>
+        </FluentTab>
+
+        <FluentTab Label="Dead Letter Messages" Id="tab-deadletter">
+            <FluentStack Orientation="Orientation.Vertical" VerticalGap="16" Style="padding-top: 20px;">
+                @* Header with refresh and navigation *@
+                <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="12" VerticalAlignment="VerticalAlignment.Center">
+                    <FluentButton Appearance="Appearance.Accent"
+                                  IconStart="@(new Icons.Regular.Size20.ArrowSync())"
+                                  OnClick="@(async () => await RefreshDeadLetterMessagesAsync())"
+                                  Disabled="_isLoadingDeadLetter">
+                        Refresh
+                    </FluentButton>
+
+                    <FluentSpacer />
+
+                    <FluentLabel>Items per page:</FluentLabel>
+                    <FluentNumberField Value="_deadLetterMessages.Count()"
+                                       Disabled
+                                       Style="width: 100px;" />
+
+                    <FluentButton Appearance="Appearance.Outline"
+                                  IconStart="@(new Icons.Regular.Size20.ChevronLeft())"
+                                  OnClick="@(async () => await LoadPreviousDeadLetterPageAsync())"
+                                  Disabled="@(_isLoadingDeadLetter || _deadLetterPageIndex == 0)">
+                        Previous
+                    </FluentButton>
+
+                    <FluentLabel>Page @(_deadLetterPageIndex + 1)</FluentLabel>
+
+                    <FluentButton Appearance="Appearance.Outline"
+                                  IconEnd="@(new Icons.Regular.Size20.ChevronRight())"
+                                  OnClick="@(async () => await LoadNextDeadLetterPageAsync())"
+                                  Disabled="@(_isLoadingDeadLetter || !_hasMoreDeadLetterMessages)">
+                        Next
+                    </FluentButton>
+                </FluentStack>
+
+                @if (_isLoadingDeadLetter)
+                {
+                    <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="12" VerticalAlignment="VerticalAlignment.Center" Style="padding: 40px;">
+                        <FluentProgressRing />
+                        <FluentLabel>Loading messages...</FluentLabel>
+                    </FluentStack>
+                }
+                else if (_deadLetterMessages.Any())
+                {
+                    <FluentDataGrid Items="@_deadLetterMessages"
+                                    Style="height: 500px; overflow: auto;">
+
+                        <SelectColumn TGridItem="ServiceBusMessageRecord"
+                                      SelectMode="DataGridSelectMode.Multiple"
+                                      SelectFromEntireRow="true"
+                                      @bind-SelectedItems="@_selectedDeadLetterMessages" />
+
+                        <PropertyColumn Property="@(m => m.Timestamp)" Title="Timestamp" Sortable="true" Format="yyyy-MM-dd HH:mm:ss" />
+                        <PropertyColumn Property="@(m => m.MessageId)" Title="Message ID" Sortable="true" />
+                        <TemplateColumn Title="Reason">
+                            <FluentBadge Appearance="Appearance.Lightweight">
+                                @context.DeadLetterReason
+                            </FluentBadge>
+                        </TemplateColumn>
+                        <PropertyColumn Property="@(m => m.DeliveryCount)" Title="Delivery Count" Sortable="true" />
+                        <TemplateColumn Title="Body Preview">
+                            @{
+                                var preview = context.Body.Length > 50 ? context.Body.Substring(0, 50) + "..." : context.Body;
+                            }
+                            @preview
+                        </TemplateColumn>
+                        <TemplateColumn Title="Actions">
+                            <FluentButton Appearance="Appearance.Lightweight"
+                                          IconStart="@(new Icons.Regular.Size20.Eye())"
+                                          @onclick="@(() => ViewMessageDetails(context))">
+                                View
+                            </FluentButton>
+                            <FluentButton Appearance="Appearance.Lightweight"
+                                          IconStart="@(new Icons.Regular.Size20.Send())"
+                                          @onclick="@(() => ReSendMessageAsync(context))">
+                                Send
+                            </FluentButton>
+                        </TemplateColumn>
+                    </FluentDataGrid>
+                }
+                else
+                {
+                    <FluentLabel Style="text-align: center; padding: 40px; color: var(--neutral-foreground-hint);">
+                        No dead letter messages
+                    </FluentLabel>
+                }
+            </FluentStack>
+        </FluentTab>
+    </FluentTabs>
+
+</FluentStack>
+
+@code {
+    private CancellationTokenSource _cts = new();
+    private ServiceBusSetting? _connection;
+    private IDialogReference? _dialog;
+    private IServiceBusReaderService? _readerService;
+    private IServiceBusSenderService? _senderService;
+    private int _itemsPerPage = 10;
+    private string? _resultMessage;
+    private MessageIntent _messageIntent = MessageIntent.Info;
+
+    // Active messages
+    private IQueryable<ServiceBusMessageRecord> _activeMessages = new List<ServiceBusMessageRecord>().AsQueryable();
+    IEnumerable<ServiceBusMessageRecord> _selectedActiveMessages = [];
+    private int _activePageIndex = 0;
+    private long? _activeCurrentSequenceNumber = null;
+    private Stack<long?> _activePageHistory = new();
+    private bool _hasMoreActiveMessages = true;
+    private bool _isLoadingActive = false;
+
+    // Dead letter messages
+    private IQueryable<ServiceBusMessageRecord> _deadLetterMessages = new List<ServiceBusMessageRecord>().AsQueryable();
+    IEnumerable<ServiceBusMessageRecord> _selectedDeadLetterMessages = [];
+    private int _deadLetterPageIndex = 0;
+    private long? _deadLetterCurrentSequenceNumber = null;
+    private Stack<long?> _deadLetterPageHistory = new();
+    private bool _hasMoreDeadLetterMessages = true;
+    private bool _isLoadingDeadLetter = false;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _connection = SettingsState.GetSelectedConnection();
+        if (_connection is null)
+        {
+            _resultMessage = "No Service Bus connection selected.";
+            _messageIntent = MessageIntent.Error;
+            return;
+        }
+
+        _readerService ??= ClientFactory.GetReaderService(_connection.ConnectionName);
+        _senderService ??= ClientFactory.GetSenderService(_connection.ConnectionName);
+
+        await RefreshActiveMessagesAsync();
+        await RefreshDeadLetterMessagesAsync();
+    }
+
+    private async Task RefreshActiveMessagesAsync()
+    {
+        _activePageIndex = 0;
+        _activeCurrentSequenceNumber = null;
+        _activePageHistory.Clear();
+        await LoadActiveMessagesAsync();
+    }
+
+    private async Task LoadNextActivePageAsync()
+    {
+        if (!_hasMoreActiveMessages) return;
+
+        // Save current position to history
+        _activePageHistory.Push(_activeCurrentSequenceNumber);
+
+        // Move to next sequence
+        if (_activeMessages.Any())
+        {
+            _activeCurrentSequenceNumber = _activeMessages.Last().SequenceNumber + 1;
+        }
+
+        _activePageIndex++;
+        await LoadActiveMessagesAsync();
+    }
+
+    private async Task LoadPreviousActivePageAsync()
+    {
+        if (_activePageIndex == 0) return;
+
+        // Restore previous position
+        if (_activePageHistory.Any())
+        {
+            _activeCurrentSequenceNumber = _activePageHistory.Pop();
+        }
+
+        _activePageIndex--;
+        await LoadActiveMessagesAsync();
+    }
+
+    private async Task LoadActiveMessagesAsync()
+    {
+        if (_readerService is null) return;
+
+        _isLoadingActive = true;
+
+        try
+        {
+            var messages = await _readerService.PeekMessagesAsync(
+                _itemsPerPage,
+                _activeCurrentSequenceNumber,
+                _cts.Token
+            );
+
+            _activeMessages = messages.AsQueryable();
+            _hasMoreActiveMessages = messages.Count() >= _itemsPerPage;
+        }
+        catch (Exception ex)
+        {
+            _resultMessage = $"Error loading active messages: {ex.Message}";
+            _messageIntent = MessageIntent.Error;
+        }
+        finally
+        {
+            _isLoadingActive = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task RefreshDeadLetterMessagesAsync()
+    {
+        _deadLetterPageIndex = 0;
+        _deadLetterCurrentSequenceNumber = null;
+        _deadLetterPageHistory.Clear();
+        await LoadDeadLetterMessagesAsync();
+    }
+
+    private async Task LoadNextDeadLetterPageAsync()
+    {
+        if (!_hasMoreDeadLetterMessages) return;
+
+        // Save current position to history
+        _deadLetterPageHistory.Push(_deadLetterCurrentSequenceNumber);
+
+        // Move to next sequence
+        if (_deadLetterMessages.Any())
+        {
+            _deadLetterCurrentSequenceNumber = _deadLetterMessages.Last().SequenceNumber + 1;
+        }
+
+        _deadLetterPageIndex++;
+        await LoadDeadLetterMessagesAsync();
+    }
+
+    private async Task LoadPreviousDeadLetterPageAsync()
+    {
+        if (_deadLetterPageIndex == 0) return;
+
+        // Restore previous position
+        if (_deadLetterPageHistory.Any())
+        {
+            _deadLetterCurrentSequenceNumber = _deadLetterPageHistory.Pop();
+        }
+
+        _deadLetterPageIndex--;
+        await LoadDeadLetterMessagesAsync();
+    }
+
+    private async Task LoadDeadLetterMessagesAsync()
+    {
+        if (_readerService is null) return;
+
+        _isLoadingDeadLetter = true;
+
+        try
+        {
+            var messages = await _readerService.PeekDeadLetterMessagesAsync(
+                _itemsPerPage,
+                _deadLetterCurrentSequenceNumber,
+                _cts.Token
+            );
+
+            _deadLetterMessages = messages.AsQueryable();
+            _hasMoreDeadLetterMessages = messages.Count() >= _itemsPerPage;
+        }
+        catch (Exception ex)
+        {
+            _resultMessage = $"Error loading dead letter messages: {ex.Message}";
+            _messageIntent = MessageIntent.Error;
+        }
+        finally
+        {
+            _isLoadingDeadLetter = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task ReSendMessageAsync(ServiceBusMessageRecord selectedMessage)
+    {
+        _senderService ??= ClientFactory.GetSenderService(_connection?.ConnectionName);
+        if (_senderService is null)
+        {
+            _resultMessage = "Please select a Service Bus sender connection.";
+            _messageIntent = MessageIntent.Error;
+            return;
+        }
+
+        var message = new ServiceBusMessageData(selectedMessage.Body);
+        await _senderService.SendMessageAsync(message, _cts.Token);
+
+        _resultMessage = "Message sent successfully!";
+        _messageIntent = MessageIntent.Success;
+
+        await RefreshActiveMessagesAsync();
+        await RefreshDeadLetterMessagesAsync();
+    }
+
+    private async Task ReSendSelectedMessagesAsync()
+    {
+        if (!_selectedActiveMessages.Any() && !_selectedDeadLetterMessages.Any())
+        {
+            return;
+        }
+
+        _senderService ??= ClientFactory.GetSenderService(_connection?.ConnectionName);
+        if (_senderService is null)
+        {
+            _resultMessage = "Please select a Service Bus sender connection.";
+            _messageIntent = MessageIntent.Error;
+            return;
+        }
+
+        var messages = _selectedActiveMessages.Select(m => new ServiceBusMessage(m.Body))
+            .Concat(_selectedDeadLetterMessages.Select(m => new ServiceBusMessage(m.Body)));
+
+        await _senderService.SendMessagesAsync(messages, _cts.Token);
+
+        _resultMessage = "Messages sent successfully!";
+        _messageIntent = MessageIntent.Success;
+
+        await RefreshActiveMessagesAsync();
+        await RefreshDeadLetterMessagesAsync();
+    }
+
+    private async Task OpenPanelRightAsync()
+    {
+        _dialog = await DialogService.ShowPanelAsync<Home_ServiceBusPanel>(new DialogParameters()
+        {
+            Title = "Send Message to Service Bus",
+            Alignment = HorizontalAlignment.Right,
+            PrimaryAction = "Send",
+            SecondaryAction = "Close",
+            Width = "500px",
+            Height = "100%"
+        });
+
+        var result = await _dialog.Result;
+        await HandleDialogResult(result);
+    }
+
+    private async Task HandleDialogResult(DialogResult result)
+    {
+        if (result.Cancelled || result.Data is null)
+        {
+            return;
+        }
+
+        await RefreshActiveMessagesAsync();
+        await RefreshDeadLetterMessagesAsync();
+    }
+
+    private async Task ViewMessageDetails(ServiceBusMessageRecord message)
+    {
+        var propertiesText = message.Properties.Any()
+            ? string.Join("<br/>", message.Properties.Select(p => $"{p.Key}: {p.Value}"))
+            : "No custom properties";
+
+        var deadLetterInfo = !string.IsNullOrEmpty(message.DeadLetterReason)
+            ? $"<br/><strong>Dead Letter Reason:</strong> {message.DeadLetterReason}<br/><strong>Description:</strong> {message.DeadLetterDescription}"
+            : string.Empty;
+
+        var correlationInfo = !string.IsNullOrEmpty(message.CorrelationId)
+            ? $"<strong>Correlation ID:</strong> {message.CorrelationId}<br/>"
+            : string.Empty;
+
+        var sessionInfo = !string.IsNullOrEmpty(message.SessionId)
+            ? $"<strong>Session ID:</strong> {message.SessionId}<br/>"
+            : string.Empty;
+
+        var messageContent = $@"
+            <div style='
+                font-family: monospace;
+                width: 60vw;
+                height: 60vh;
+                box-sizing: border-box;
+                overflow: hidden;'>
+                <div style='
+                    overflow-y: auto;
+                    max-height: calc(100% - 200px);
+                    padding-right: 5px;'>
+                        <strong>Timestamp:</strong> {message.Timestamp:yyyy-MM-dd HH:mm:ss}<br/>
+                        <strong>Status:</strong> {message.Status}<br/>
+                        <strong>Type:</strong> {message.MessageType}<br/>
+                        <strong>Sequence Number:</strong> {message.SequenceNumber}<br/>
+                        <strong>Delivery Count:</strong> {message.DeliveryCount}<br/>
+                        <strong>Time To Live:</strong> {message.TimeToLive}<br/>
+                        {correlationInfo}
+                        {sessionInfo}
+                        {deadLetterInfo}
+                        <br/>
+                        <strong>Custom Properties:</strong><br/>
+                        {propertiesText}
+                        <br/><br/>
+                        <strong>Body:</strong><br/>
+                        {FormatJsonForHtml(message.Body)}
+                </div>
+            </div>";
+
+        await DialogService.ShowMessageBoxAsync(new DialogParameters<MessageBoxContent>()
+        {
+            Content = new MessageBoxContent()
+            {
+                Title = $"Message ID: {message.MessageId}",
+                MarkupMessage = new MarkupString(messageContent)
+            },
+            PrimaryAction = "Close",
+            Width = "60vw",
+            Height = "60vh"
+        });
+    }
+
+    private static string FormatJsonForHtml(string json)
+    {
+        var messageBody = @"
+            <pre style='
+                background-color: #f5f5f5;
+                padding: 10px;
+                border-radius: 4px;
+                width: 100%;
+                max-height: 70vh;
+                overflow-x: auto;
+                overflow-y: auto;
+                white-space: pre-wrap;
+                word-wrap: break-word;
+                box-sizing: border-box;
+                margin: 0;'>
+            {messageBody}
+            </pre>";
+
+        try
+        {
+            using var jdoc = JsonDocument.Parse(json);
+            json = JsonSerializer.Serialize(jdoc, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return messageBody.Replace("{messageBody}", System.Net.WebUtility.HtmlEncode(json));
+        }
+
+        var encoded = System.Net.WebUtility.HtmlEncode(json);
+
+        // keys
+        encoded = Regex.Replace(encoded, @"(&quot;.*?&quot;)(\s*:\s*)", "<span style='color:#A31515;'>$1</span>$2");
+        // string values
+        encoded = Regex.Replace(encoded, @"(:\s*)&quot;(.*?)&quot;", "$1<span style='color:#0451A5;'>&quot;$2&quot;</span>");
+        // numbers
+        encoded = Regex.Replace(encoded, @"(:\s*)(\b\d+(\.\d+)?\b)", "$1<span style='color:#098658;'>$2</span>");
+        // booleans/null
+        encoded = Regex.Replace(encoded, @"(:\s*)(true|false|null)", "$1<span style='color:#0000FF;'>$2</span>", RegexOptions.IgnoreCase);
+
+        return messageBody.Replace("{messageBody}", encoded);
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

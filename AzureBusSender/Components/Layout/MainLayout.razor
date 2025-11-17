@@ -1,0 +1,109 @@
+﻿@inherits LayoutComponentBase
+@using AzureBusSender.Models
+@inject AppSettingsState SettingsState
+@inject ILogger<MainLayout> Logger
+@implements IDisposable
+
+<FluentToastProvider />
+<FluentDialogProvider />
+<FluentTooltipProvider />
+<FluentMessageBarProvider />
+<FluentMenuProvider />
+
+<FluentLayout Style="height: 100vh; overflow: hidden;">
+    <FluentHeader>
+        AzureBusSender
+        <FluentStack HorizontalAlignment="@HorizontalAlignment.End"
+                     VerticalAlignment="@VerticalAlignment.Center"
+                     Style="height: 48px; padding-inline-end: 10px;">
+            <FluentProfileMenu Status="@(SettingsState.IsConfigured? PresenceStatus.Available: PresenceStatus.Offline)"
+                               Initials="@(SettingsState.IsConfigured ? "🟢" : "⚠️")"
+                               PopoverStyle="min-width: 330px;">
+                <StartTemplate>
+                    @_connectionName
+                </StartTemplate>
+                <HeaderTemplate>
+                    <FluentLabel Typo="@Typography.Header">@_connectionName</FluentLabel>
+                </HeaderTemplate>
+                <ChildContent>
+                    <div style="padding: 8px;">
+                        @if (SettingsState.IsConfigured)
+                        {
+                            <FluentLabel Weight="FontWeight.Bold">Configured</FluentLabel>
+                            <FluentLabel Typo="Typography.Body">
+                                OK TODO
+                            </FluentLabel>
+                        }
+                        else
+                        {
+                            <FluentLabel Weight="FontWeight.Bold" Color="Color.Error">
+                                Not Configured
+                            </FluentLabel>
+                            <FluentLabel Typo="Typography.Body">
+                                Configure connection in Settings
+                            </FluentLabel>
+                        }
+                    </div>
+                </ChildContent>
+                <FooterTemplate>
+                    <FluentStack>
+                        <FluentSpacer />
+                        <FluentAnchor Appearance="@Appearance.Hypertext"
+                                      Href="/settings"
+                                      Target="_blank">Settings</FluentAnchor>
+                    </FluentStack>
+                </FooterTemplate>
+            </FluentProfileMenu>
+        </FluentStack>
+    </FluentHeader>
+
+    <FluentStack Class="main" Orientation="Orientation.Horizontal" Width="100%" Style="flex: 1; overflow: hidden;">
+        <NavMenu />
+        <FluentBodyContent Class="body-content" Style="flex: 1; overflow-y: auto; overflow-x: hidden;">
+            <div class="content">
+                @Body
+            </div>
+        </FluentBodyContent>
+    </FluentStack>
+
+    <FluentFooter>
+        <a href="https://www.fluentui-blazor.net" target="_blank">Documentation and demos</a>
+        <FluentSpacer />
+        <a href="https://learn.microsoft.com/en-us/aspnet/core/blazor" target="_blank">About Blazor</a>
+    </FluentFooter>
+</FluentLayout>
+
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unhandled error has occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">🗙</span>
+</div>
+
+@code {
+    private Action? _stateChangeHandler;
+    private string _connectionName = string.Empty;
+
+    protected override void OnInitialized()
+    {
+        // Store the handler reference so we can unsubscribe later
+        _stateChangeHandler = async () =>
+        {
+            Logger.LogInformation($"State changed! Configured: {SettingsState.IsConfigured}");
+            await InvokeAsync(StateHasChanged);
+        };
+        SettingsState.OnChange += _stateChangeHandler;
+
+        Logger.LogInformation($"Layout initialized. Configured: {SettingsState.IsConfigured}");
+
+        _connectionName = SettingsState.GetSelectedConnection()?.ConnectionName ?? "Not Configured";
+    }
+
+    public void Dispose()
+    {
+        if (_stateChangeHandler != null)
+        {
+            SettingsState.OnChange -= _stateChangeHandler;
+        }
+    }
+}

@@ -1,0 +1,391 @@
+﻿@page "/settings"
+@rendermode InteractiveServer
+@using AzureBusSender.Components.Shared
+@using AzureBusSender.Models
+@using AzureBusSender.Services
+@using System.Text
+@inject AppSettingsState SettingsState
+@inject ILogger<Settings> Logger
+@inject ISecretsManagerService SecretsManagerService
+
+<FluentStack Orientation="Orientation.Vertical" VerticalGap="24" Style="padding-bottom: 120px;">
+
+    <FluentHeader>
+        Azure Service Bus Settings
+    </FluentHeader>
+
+    @* Status Message *@
+    <MessageBarComponent @ref="_messageBar" />
+
+    @* Buttons *@
+    <FluentStack Orientation="Orientation.Horizontal" HorizontalGap="24">
+        <FluentButton Appearance="@Appearance.Accent"
+                      OnClick="AddSetting"
+                      IconStart="@(new Icons.Regular.Size20.Add())"
+                      Style="width: 180px;">
+            Add Setting
+        </FluentButton>
+        <FluentButton Appearance="@Appearance.Accent"
+                      OnClick="SaveConnections"
+                      IconStart="@(new Icons.Regular.Size20.Save())"
+                      Disabled="_isButtonDisabled"
+                      Style="width: 180px;">
+            @(SettingsState.IsConfigured ? "Update" : "Save")
+        </FluentButton>
+    </FluentStack>
+
+    @* Settings List *@
+    <FluentStack Orientation="Orientation.Vertical" VerticalGap="24">
+        @foreach (var setting in _settings)
+        {
+            <FluentCard Style="padding: 24px;">
+                <FluentStack Orientation="Orientation.Vertical" VerticalGap="20">
+
+                    @* Setting Header *@
+                    <FluentStack Orientation="Orientation.Horizontal" VerticalAlignment="VerticalAlignment.Center">
+                        <FluentIcon Value="@(new Icons.Regular.Size24.Cloud())" Color="Color.Accent" />
+                        <FluentLabel Typo="Typography.H5" Style="margin-left: 12px;">
+                            @(!string.IsNullOrWhiteSpace(setting.ConnectionName) ? setting.ConnectionName : "New Connection")
+                        </FluentLabel>
+                        <FluentSpacer />
+                        <FluentButton Appearance="@Appearance.Lightweight"
+                                      OnClick="() => RemoveSetting(setting)"
+                                      IconStart="@(new Icons.Regular.Size20.Delete())">
+                            Remove
+                        </FluentButton>
+                    </FluentStack>
+
+                    @* Basic Information *@
+                    <FluentStack Orientation="Orientation.Vertical" VerticalGap="16">
+                        <FluentTextField Label="Connection Name"
+                                         @bind-Value="setting.ConnectionName"
+                                         Required
+                                         Placeholder="Enter connection name"
+                                         Style="width: 100%; max-width: 600px;" />
+
+                        <FluentCheckbox Value="setting.Selected"
+                                        ValueChanged="() => SelectSetting(setting)">
+                            Use this connection as default
+                        </FluentCheckbox>
+                    </FluentStack>
+
+                    @* Queue/Topic Configuration *@
+                    <FluentStack Orientation="Orientation.Vertical" VerticalGap="16">
+                        <FluentLabel Typo="Typography.Body" Weight="FontWeight.Bold">
+                            Queue/Topic Configuration
+                        </FluentLabel>
+
+                        <FluentStack Orientation="Orientation.Vertical" VerticalGap="12">
+                            <FluentTextField Label="Queue or Topic Name"
+                                             @bind-Value="setting.QueueOrTopicName"
+                                             Placeholder="e.g., my-queue or my-topic"
+                                             Required
+                                             Style="width: 100%; max-width: 600px;" />
+
+                            <FluentTextField Label="Subscription Name (for Topics only)"
+                                             @bind-Value="setting.SubscriptionName"
+                                             Placeholder="e.g., my-subscription"
+                                             Style="width: 100%; max-width: 600px;" />
+                        </FluentStack>
+                    </FluentStack>
+
+                    @* Policies Section *@
+                    <FluentStack Orientation="Orientation.Vertical" VerticalGap="16">
+                        <FluentStack Orientation="Orientation.Horizontal" VerticalAlignment="VerticalAlignment.Center">
+                            <FluentLabel Typo="Typography.Body" Weight="FontWeight.Bold">
+                                Connection Policies
+                            </FluentLabel>
+                            <FluentButton Appearance="@Appearance.Accent"
+                                          OnClick="@(() => AddPolicy(setting))"
+                                          Disabled="@(setting.Policies.Count >= Enum.GetValues<ServiceBusSetting.Claim>().Length)"
+                                          IconStart="@(new Icons.Regular.Size20.Add())"
+                                          Style="margin-left: 16px;">
+                                Add Policy
+                            </FluentButton>
+                        </FluentStack>
+
+                        @if (!setting.Policies.Any())
+                        {
+                            <FluentLabel Style="color: var(--neutral-foreground-hint); font-style: italic;">
+                                No policies configured. Click "Add Policy" to create one.
+                            </FluentLabel>
+                        }
+
+                        <FluentStack Orientation="Orientation.Vertical" VerticalGap="16">
+                            @foreach (var policy in setting.Policies)
+                            {
+                                <FluentCard Style="padding: 20px; background-color: var(--neutral-layer-2);">
+                                    <FluentStack Orientation="Orientation.Vertical" VerticalGap="16">
+
+                                        @* Policy Header *@
+                                        <FluentStack Orientation="Orientation.Horizontal" VerticalAlignment="VerticalAlignment.Center" HorizontalGap="12">
+                                            <FluentLabel Weight="FontWeight.Bold">Policy Type:</FluentLabel>
+                                            <FluentRadioGroup Orientation="Orientation.Horizontal"
+                                                              @bind-Value="policy.Claim"
+                                                              Style="display: flex; gap: 12px;">
+                                                @foreach (var claim in Enum.GetValues<ServiceBusSetting.Claim>())
+                                                {
+                                                    <FluentRadio Value="@claim"
+                                                                 Disabled="@IsClaimDisabled(setting, policy, claim)">
+                                                        @claim.ToString()
+                                                    </FluentRadio>
+                                                }
+                                            </FluentRadioGroup>
+
+                                            <FluentSpacer />
+
+                                            <FluentButton Appearance="@Appearance.Stealth"
+                                                          OnClick="() => ToggleShowPassword(policy)"
+                                                          Title="@(GetPasswordVisibility(policy) ? "Hide connection string" : "Show connection string")"
+                                                          IconEnd="@(GetPasswordVisibility(policy) ? new Icons.Regular.Size20.EyeOff() : new Icons.Regular.Size20.Eye())" />
+
+                                            <FluentButton Appearance="@Appearance.Stealth"
+                                                          OnClick="@(() => RemovePolicy(setting, policy))"
+                                                          IconEnd="@(new Icons.Regular.Size20.Delete())"
+                                                          Title="Remove this policy" />
+                                        </FluentStack>
+
+                                        @* Policy Fields *@
+                                        <FluentStack Orientation="Orientation.Vertical" VerticalGap="12">
+
+                                            <FluentTextField Label="Connection String"
+                                                             @bind-Value="policy.ConnectionString"
+                                                             Required
+                                                             Placeholder="@($"Endpoint=sb://...")"
+                                                             TextFieldType="@(GetPasswordVisibility(policy) ? TextFieldType.Text : TextFieldType.Password)"
+                                                             Style="width: 100%;" />
+                                        </FluentStack>
+                                    </FluentStack>
+                                </FluentCard>
+                            }
+                        </FluentStack>
+                    </FluentStack>
+
+                </FluentStack>
+            </FluentCard>
+        }
+    </FluentStack>
+
+    @* Connection Status *@
+    @if (_isLoading)
+    {
+        <FluentStack Orientation="Orientation.Horizontal" VerticalAlignment="VerticalAlignment.Center" HorizontalGap="12">
+            <FluentProgressRing />
+            <FluentLabel>Saving connections...</FluentLabel>
+        </FluentStack>
+    }
+
+</FluentStack>
+
+@code {
+    private Action? _stateChangeHandler;
+    private List<ServiceBusSetting> _settings = [];
+    private Dictionary<ServiceBusSetting.Policy, bool> _passwordVisibility = new();
+    private MessageBarComponent _messageBar = new();
+    private bool _isLoading;
+
+    private bool _isButtonDisabled => !_settings.Any(s => s.IsConfigured) || _isLoading;
+    private bool _showPassword = false;
+    private void ToggleShowPassword() => _showPassword = !_showPassword;
+
+    protected override void OnInitialized()
+    {
+        _stateChangeHandler = async () =>
+        {
+            await InvokeAsync(StateHasChanged);
+        };
+        SettingsState.OnChange += _stateChangeHandler;
+
+        if (SettingsState.IsConfigured && SettingsState.Settings.Any(s => s.IsConfigured))
+        {
+            _settings = SettingsState.Settings
+                .Where(s => s.IsConfigured)
+                .OrderByDescending(s => s.Selected)
+                .ToList();
+        }
+        // Ensure at least one empty setting is always visible
+        if (_settings.Count == 0)
+        {
+            AddSetting();
+        }
+        // Ensure one setting is always selected
+        if (!_settings.Any(s => s.Selected))
+        {
+            _settings.First().Selected = true;
+        }
+    }
+
+    private async Task SaveConnections()
+    {
+        _isLoading = true;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            ValidateSettings();
+            SecretsManagerService.SaveSecrets(_settings);
+            SettingsState.UpdateSettings(_settings);
+            await _messageBar.ShowMessageAsync("Connections saved successfully", MessageIntent.Success);
+            Logger.LogInformation("Connections saved successfully");
+        }
+        catch (SettingValidatorException ex)
+        {
+            await _messageBar.ShowMessageAsync(ex.Message, MessageIntent.Warning);
+            Logger.LogWarning("Validation error saving connections: {Message}", ex.Message);
+        }
+        catch (Exception ex)
+        {
+            SettingsState.ClearConfigurations();
+            await _messageBar.ShowMessageAsync("Error saving connections. Please try again.", MessageIntent.Error);
+            Logger.LogError(ex, "Error saving connections");
+        }
+        finally
+        {
+            _isLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void ValidateSettings()
+    {
+        if (!_settings.Any())
+        {
+            throw new SettingValidatorException("At least one connection setting must be defined.");
+        }
+
+        if (!_settings.Any(s => s.Selected))
+        {
+            throw new SettingValidatorException("At least one connection must be selected as default.");
+        }
+
+        if (_settings.Count(s => s.Selected) > 1)
+        {
+            throw new SettingValidatorException("Only one connection can be selected as default.");
+        }
+
+        if (_settings.GroupBy(s => s.ConnectionName).Any(g => g.Count() > 1))
+        {
+            throw new SettingValidatorException("Connection Names must be unique.");
+        }
+
+        foreach (var setting in _settings)
+        {
+            if (string.IsNullOrWhiteSpace(setting.ConnectionName))
+            {
+                throw new SettingValidatorException("Connection Name cannot be empty.");
+            }
+            if (!setting.Policies.Any())
+            {
+                throw new SettingValidatorException($"At least one policy must be defined for connection '{setting.ConnectionName}'.");
+            }
+            foreach (var policy in setting.Policies)
+            {
+                if (string.IsNullOrWhiteSpace(policy.ConnectionString))
+                {
+                    throw new SettingValidatorException($"Connection String cannot be empty for {policy.Claim} policy in connection '{setting.ConnectionName}'.");
+                }
+            }
+            if (string.IsNullOrWhiteSpace(setting.QueueOrTopicName))
+            {
+                throw new SettingValidatorException($"Queue or Topic Name cannot be empty for connection '{setting.ConnectionName}'.");
+            }
+        }
+    }
+
+    private class SettingValidatorException : Exception
+    {
+        public SettingValidatorException(string message) : base(message) { }
+    }
+
+    private void SelectSetting(ServiceBusSetting selectedSetting)
+    {
+        foreach (var s in _settings)
+        {
+            s.Selected = false;
+        }
+        selectedSetting.Selected = true;
+    }
+
+    private void AddSetting()
+    {
+        var newSetting = new ServiceBusSetting
+        {
+            Selected = false,
+            ConnectionName = string.Empty,
+            QueueOrTopicName = string.Empty,
+            SubscriptionName = string.Empty,
+            Policies = []
+        };
+        _settings.Add(newSetting);
+    }
+
+    private void RemoveSetting(ServiceBusSetting setting)
+    {
+        _settings.Remove(setting);
+    }
+
+    public void Dispose()
+    {
+        if (_stateChangeHandler != null)
+        {
+            SettingsState.OnChange -= _stateChangeHandler;
+        }
+    }
+
+    private async Task AddPolicy(ServiceBusSetting setting)
+    {
+        var usedClaims = setting.Policies.Select(p => p.Claim).ToHashSet();
+        var availableClaim = Enum.GetValues<ServiceBusSetting.Claim>()
+            .FirstOrDefault(c => !usedClaims.Contains(c));
+
+        if (usedClaims.Count >= Enum.GetValues<ServiceBusSetting.Claim>().Length)
+        {
+            await _messageBar.ShowMessageAsync("Cannot add more policies. All claim types are already in use.", MessageIntent.Error);
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        var newPolicy = new ServiceBusSetting.Policy
+        {
+            PolicyId = Guid.NewGuid().ToString(),
+            Claim = availableClaim,
+            ConnectionString = string.Empty
+        };
+
+        _settings.Where(s => s.ConnectionName == setting.ConnectionName).First().Policies.Add(newPolicy);
+        _passwordVisibility[newPolicy] = false;
+    }
+
+    private void RemovePolicy(ServiceBusSetting setting, ServiceBusSetting.Policy policy)
+    {
+        _settings.Where(s => s.ConnectionName == setting.ConnectionName).First().Policies.Remove(policy);
+        _passwordVisibility.Remove(policy);
+    }
+
+    private bool IsClaimDisabled(ServiceBusSetting setting, ServiceBusSetting.Policy currentPolicy, ServiceBusSetting.Claim claim)
+    {
+        if (currentPolicy.Claim == claim)
+        {
+            return false;
+        }
+
+        return setting.Policies.Any(p => p != currentPolicy && p.Claim == claim);
+    }
+
+    private void ToggleShowPassword(ServiceBusSetting.Policy policy)
+    {
+        if (_passwordVisibility.ContainsKey(policy))
+        {
+            _passwordVisibility[policy] = !_passwordVisibility[policy];
+        }
+        else
+        {
+            _passwordVisibility[policy] = true;
+        }
+    }
+
+    private bool GetPasswordVisibility(ServiceBusSetting.Policy policy)
+    {
+        return _passwordVisibility.TryGetValue(policy, out var visible) && visible;
+    }
+}

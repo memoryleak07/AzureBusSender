@@ -1,0 +1,202 @@
+﻿@using AzureBusSender.Components.Shared
+@using AzureBusSender.Factory
+@using AzureBusSender.Models
+@using AzureBusSender.Services
+@using Azure.Messaging.ServiceBus
+@using System.Text.Json
+@using System.Xml
+@inject AppSettingsState SettingsState
+@inject IServiceBusClientFactory ServiceBusClientFactory
+@implements IDialogContentComponent
+
+<FluentDialogBody>
+    <FluentStack Orientation="Orientation.Vertical" Style="height: 100%; gap: 15px;">
+
+        <MessageBarComponent @ref="_messageBar" />
+
+        <FluentSelect TOption="@Models.MessageType"
+                      @bind-Value="Content.MessageType"
+                      Label="Message Type"
+                      Style="width: 100%;">
+            <FluentOption Value="@Models.MessageType.TextPlain">TEXT</FluentOption>
+            <FluentOption Value="@Models.MessageType.ApplicationXml">XML</FluentOption>
+            <FluentOption Value="@Models.MessageType.ApplicationJson">JSON</FluentOption>
+        </FluentSelect>
+
+        <FluentTextArea @bind-Value="@Content.MessageBody"
+                        Required
+                        Label="Message Body"
+                        Rows="10"
+                        Style="width: 100%; flex: 1;"
+                        Placeholder="Enter your message here..." />
+
+        <FluentAccordion Style="width:100%">
+            <FluentAccordionItem Id="custom_properties" Heading="Custom Properties" Expanded="false">
+                <FluentStack Orientation="Orientation.Vertical">
+                    @foreach (var prop in Content.CustomProperties)
+                    {
+                        <FluentStack Orientation="Orientation.Horizontal" Style="gap: 10px; align-items: center;">
+                            <FluentTextField @bind-Value="@prop.Key"
+                                             Placeholder="Property Key"
+                                             Style="flex: 1;" />
+                            <FluentTextField @bind-Value="@prop.Value"
+                                             Placeholder="Property Value"
+                                             Style="flex: 1;" />
+                            <FluentButton Appearance="Appearance.Lightweight"
+                                          IconStart="@(new Icons.Regular.Size20.Delete())"
+                                          @onclick="@(() => RemoveProperty(prop))" />
+                        </FluentStack>
+                    }
+                    <FluentButton Appearance="Appearance.Outline"
+                                  @onclick="AddProperty"
+                                  IconStart="@(new Icons.Regular.Size20.Add())">
+                        Add Property
+                    </FluentButton>
+                </FluentStack>
+            </FluentAccordionItem>
+
+            <FluentAccordionItem Id="avanced_options" Heading="Advanced Options" Expanded="false" >
+                <FluentStack Orientation="Orientation.Vertical">
+                    <FluentTextField @bind-Value="@Content.MessageId"
+                                     Label="Message ID (Optional)"
+                                     Style="width: 100%;"
+                                     Placeholder="Auto-generated if empty" />
+
+                    <FluentTextField @bind-Value="@Content.CorrelationId"
+                                     Label="Correlation ID (Optional)"
+                                     Style="width: 100%;"
+                                     Placeholder="Correlation identifier" />
+
+                    <FluentTextField @bind-Value="@Content.SessionId"
+                                     Label="Session ID (Optional)"
+                                     Style="width: 100%;"
+                                     Placeholder="For session-enabled queues" />
+
+                    <FluentNumberField @bind-Value="@Content.TimeToLive"
+                                       Label="Time To Live (seconds, 0 = default)"
+                                       Style="width: 100%;" />
+
+                    <FluentNumberField @bind-Value="@Content.ScheduledEnqueueTime"
+                                       Label="Scheduled Enqueue Time (seconds from now, 0 = immediate)"
+                                       Style="width: 100%;" />
+                </FluentStack>
+            </FluentAccordionItem>
+        </FluentAccordion>
+
+    </FluentStack>
+</FluentDialogBody>
+
+<FluentDialogFooter>
+    <FluentButton Appearance="Appearance.Accent"
+                  @onclick="@(() => SendMessageAsync(_cts.Token))"
+                  Disabled="@(_isSending || !SettingsState.IsConfigured)">
+        @(_isSending ? "Sending..." : "Send")
+    </FluentButton>
+    <FluentButton Appearance="Appearance.Neutral"
+                  @onclick="@(() => Dialog?.CloseAsync())">
+        Close
+    </FluentButton>
+</FluentDialogFooter>
+
+@code {
+    [CascadingParameter]
+    public FluentDialog? Dialog { get; set; }
+
+    [Parameter]
+    public ServiceBusMessageData Content { get; set; } = new();
+
+    private MessageBarComponent _messageBar = new();
+    private string _statusMessage = string.Empty;
+    private MessageIntent _messageIntent = MessageIntent.Info;
+    private CancellationTokenSource _cts = new();
+    private bool _isSending = false;
+
+    private void AddProperty()
+    {
+        Content.CustomProperties.Add(new CustomProperty());
+    }
+
+    private void RemoveProperty(CustomProperty prop)
+    {
+        Content.CustomProperties.Remove(prop);
+    }
+
+    private void ValidateMessageBody()
+    {
+        if (string.IsNullOrWhiteSpace(Content.MessageBody))
+        {
+            throw new InvalidOperationException("Message body is required");
+        }
+
+        try
+        {
+            if (Content.MessageType is Models.MessageType.ApplicationJson)
+            {
+                JsonDocument.Parse(Content.MessageBody);
+            }
+            else if (Content.MessageType is Models.MessageType.ApplicationXml)
+            {
+                new XmlDocument().LoadXml(Content.MessageBody);
+            }
+        }
+        catch (JsonException)
+        {
+            throw new InvalidOperationException("Invalid JSON format");
+        }
+        catch (XmlException)
+        {
+            throw new InvalidOperationException("Invalid XML format");
+        }
+    }
+
+    private async Task SendMessageAsync(CancellationToken cancellationToken)
+    {
+        if (!SettingsState.IsConfigured)
+        {
+            await _messageBar.ShowMessageAsync("Service Bus is not configured. Please configure it in Settings.", MessageIntent.Error);
+            return;
+        }
+
+        _isSending = true;
+        StateHasChanged();
+        try
+        {
+            ValidateMessageBody();
+
+            var connection = SettingsState.GetSelectedConnection();
+            if (connection is null)
+            {
+                await _messageBar.ShowMessageAsync("No Service Bus connection selected. Please check your settings.", MessageIntent.Error);
+                return;
+            }
+            var sender = ServiceBusClientFactory.GetSenderService(connection.ConnectionName);
+            if (sender is null)
+            {
+                await _messageBar.ShowMessageAsync("Failed to create Service Bus sender. Please check your settings.", MessageIntent.Error);
+                return;
+            }
+
+            await sender.SendMessageAsync(Content, cancellationToken);
+            await _messageBar.ShowMessageAsync("Message sent successfully!", MessageIntent.Success);
+        }
+        catch (OperationCanceledException)
+        {
+            await _messageBar.ShowMessageAsync("Operation was cancelled", MessageIntent.Warning);
+        }
+        catch (Exception ex)
+        {
+            await _messageBar.ShowMessageAsync(ex.Message, MessageIntent.Error);
+        }
+        finally
+        {
+            _isSending = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    public void Dispose()
+    {
+        _cts?.Cancel();
+        _cts?.Dispose();
+    }
+}

@@ -1,0 +1,21 @@
+﻿@if (!string.IsNullOrWhiteSpace(StatusMessage))
+{
+    <FluentMessageBar @key="@Guid.NewGuid()"
+                      Intent="@Intent"
+                      Style="margin-top: 10px;"
+                      AllowDismiss="true">
+        @StatusMessage
+    </FluentMessageBar>
+}
+
+@code {
+    [Parameter] public string? StatusMessage { get; set; }
+    [Parameter] public MessageIntent Intent { get; set; } = MessageIntent.Info;
+
+    public async Task ShowMessageAsync(string message, MessageIntent intent)
+    {
+        StatusMessage = message;
+        Intent = intent;
+        await InvokeAsync(StateHasChanged);
+    }
+}
