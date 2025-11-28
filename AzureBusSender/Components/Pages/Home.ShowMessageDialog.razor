@@ -92,21 +92,22 @@
             </div>";
     }
 
+    private static string MessageBody = @"
+        <pre style='
+            background-color: #f5f5f5;
+            padding: 10px;
+            border-radius: 4px;
+            white-space: pre;
+            overflow: auto;
+            max-height: 300px;
+            margin: 0;
+            display: block;'>
+        {MessageBody}
+        </pre>
+    ";
+
     private static string FormatJsonForHtml(string json)
     {
-        var messageBody = @"
-            <pre style='
-                background-color: #f5f5f5;
-                padding: 10px;
-                border-radius: 4px;
-                white-space: pre;
-                overflow: auto;
-                max-height: 300px;
-                margin: 0;
-                display: block;'>
-            {messageBody}
-            </pre>";
-
         try
         {
             using var jdoc = JsonDocument.Parse(json);
@@ -114,7 +115,7 @@
         }
         catch
         {
-            return messageBody.Replace("{messageBody}", System.Net.WebUtility.HtmlEncode(json));
+            return MessageBody.Replace("{MessageBody}", System.Net.WebUtility.HtmlEncode(json));
         }
 
         var encoded = System.Net.WebUtility.HtmlEncode(json);
@@ -124,6 +125,6 @@
         encoded = Regex.Replace(encoded, @"(:\s*)(\b\d+(\.\d+)?\b)", "$1<span style='color:#098658;'>$2</span>");
         encoded = Regex.Replace(encoded, @"(:\s*)(true|false|null)", "$1<span style='color:#0000FF;'>$2</span>", RegexOptions.IgnoreCase);
 
-        return messageBody.Replace("{messageBody}", encoded);
+        return MessageBody.Replace("{MessageBody}", encoded);
     }
 }
