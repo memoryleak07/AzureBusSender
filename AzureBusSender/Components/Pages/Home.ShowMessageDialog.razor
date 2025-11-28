@@ -1,0 +1,129 @@
+﻿@using System.Text.Json
+@using System.Text.RegularExpressions
+@using AzureBusSender.Models
+@implements IDialogContentComponent<ServiceBusMessageRecord>
+
+<FluentDialogBody>
+    @((MarkupString)_messageContent)
+</FluentDialogBody>
+
+<FluentDialogFooter>
+    <FluentButton Appearance="Appearance.Accent"
+                  OnClick="ResendAsync"
+                  IconStart="@(new Icons.Regular.Size20.Send())">
+        Resend Message
+    </FluentButton>
+    <FluentButton Appearance="Appearance.Neutral"
+                  OnClick="CloseAsync">
+        Close
+    </FluentButton>
+</FluentDialogFooter>
+
+@code {
+    [CascadingParameter]
+    public FluentDialog? Dialog { get; set; }
+
+    [Parameter]
+    public ServiceBusMessageRecord Content { get; set; } = default!;
+
+    private ServiceBusMessageRecord? _message;
+    private string _messageContent = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        _message = Content;
+        if (_message != null)
+        {
+            _messageContent = BuildMessageContent(_message);
+        }
+    }
+
+    private async Task ResendAsync()
+    {
+        if (_message != null && Dialog != null)
+        {
+            await Dialog.CloseAsync(_message);
+        }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (Dialog != null)
+        {
+            await Dialog.CancelAsync();
+        }
+    }
+
+    private string BuildMessageContent(ServiceBusMessageRecord message)
+    {
+        var propertiesText = message.Properties.Any()
+            ? string.Join("<br/>", message.Properties.Select(p => $"{p.Key}: {p.Value}"))
+            : "No custom properties";
+
+        var deadLetterInfo = !string.IsNullOrEmpty(message.DeadLetterReason)
+            ? $"<br/><strong>Dead Letter Reason:</strong> {message.DeadLetterReason}<br/><strong>Description:</strong> {message.DeadLetterDescription}"
+            : string.Empty;
+
+        var correlationInfo = !string.IsNullOrEmpty(message.CorrelationId)
+            ? $"<strong>Correlation ID:</strong> {message.CorrelationId}<br/>"
+            : string.Empty;
+
+        var sessionInfo = !string.IsNullOrEmpty(message.SessionId)
+            ? $"<strong>Session ID:</strong> {message.SessionId}<br/>"
+            : string.Empty;
+
+        return $@"
+            <div style='font-family: monospace; max-height: 450px; overflow-y: auto; padding: 10px; box-sizing: border-box; margin: 0;'>
+                <strong>Timestamp:</strong> {message.Timestamp:yyyy-MM-dd HH:mm:ss}<br/>
+                <strong>Status:</strong> {message.Status}<br/>
+                <strong>Type:</strong> {message.MessageType}<br/>
+                <strong>Sequence Number:</strong> {message.SequenceNumber}<br/>
+                <strong>Delivery Count:</strong> {message.DeliveryCount}<br/>
+                <strong>Time To Live:</strong> {message.TimeToLive}<br/>
+                {correlationInfo}
+                {sessionInfo}
+                {deadLetterInfo}
+                <br/>
+                <strong>Custom Properties:</strong><br/>
+                {propertiesText}
+                <br/><br/>
+                <strong>Body:</strong><br/>
+                {FormatJsonForHtml(message.Body)}
+            </div>";
+    }
+
+    private static string FormatJsonForHtml(string json)
+    {
+        var messageBody = @"
+            <pre style='
+                background-color: #f5f5f5;
+                padding: 10px;
+                border-radius: 4px;
+                white-space: pre;
+                overflow: auto;
+                max-height: 300px;
+                margin: 0;
+                display: block;'>
+            {messageBody}
+            </pre>";
+
+        try
+        {
+            using var jdoc = JsonDocument.Parse(json);
+            json = JsonSerializer.Serialize(jdoc, new JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return messageBody.Replace("{messageBody}", System.Net.WebUtility.HtmlEncode(json));
+        }
+
+        var encoded = System.Net.WebUtility.HtmlEncode(json);
+
+        encoded = Regex.Replace(encoded, @"(&quot;.*?&quot;)(\s*:\s*)", "<span style='color:#A31515;'>$1</span>$2");
+        encoded = Regex.Replace(encoded, @"(:\s*)&quot;(.*?)&quot;", "$1<span style='color:#0451A5;'>&quot;$2&quot;</span>");
+        encoded = Regex.Replace(encoded, @"(:\s*)(\b\d+(\.\d+)?\b)", "$1<span style='color:#098658;'>$2</span>");
+        encoded = Regex.Replace(encoded, @"(:\s*)(true|false|null)", "$1<span style='color:#0000FF;'>$2</span>", RegexOptions.IgnoreCase);
+
+        return messageBody.Replace("{messageBody}", encoded);
+    }
+}

@@ -1,4 +1,5 @@
 ﻿@page "/"
+@implements IDisposable
 @inject IDialogService DialogService
 @inject IServiceBusClientFactory ClientFactory
 @inject IJSRuntime JSRuntime
@@ -28,7 +29,7 @@
                       Appearance="Appearance.Accent"
                       IconStart="@(new Icons.Regular.Size20.Send())"
                       Disabled="@(_isLoadingActive || (!_selectedActiveMessages.Any() && !_selectedDeadLetterMessages.Any()))">
-            Re-send Selected Messages
+            Resend Selected Messages
         </FluentButton>
 
         <FluentSpacer />
@@ -216,30 +217,30 @@
 </FluentStack>
 
 @code {
-    private CancellationTokenSource _cts = new();
+    private readonly CancellationTokenSource _cts = new();
     private ServiceBusSetting? _connection;
     private IDialogReference? _dialog;
     private IServiceBusReaderService? _readerService;
     private IServiceBusSenderService? _senderService;
-    private int _itemsPerPage = 10;
+    private readonly int _itemsPerPage = 10;
     private string? _resultMessage;
     private MessageIntent _messageIntent = MessageIntent.Info;
 
     // Active messages
     private IQueryable<ServiceBusMessageRecord> _activeMessages = new List<ServiceBusMessageRecord>().AsQueryable();
-    IEnumerable<ServiceBusMessageRecord> _selectedActiveMessages = [];
+    private IEnumerable<ServiceBusMessageRecord> _selectedActiveMessages = [];
     private int _activePageIndex = 0;
     private long? _activeCurrentSequenceNumber = null;
-    private Stack<long?> _activePageHistory = new();
+    private readonly Stack<long?> _activePageHistory = new();
     private bool _hasMoreActiveMessages = true;
     private bool _isLoadingActive = false;
 
     // Dead letter messages
     private IQueryable<ServiceBusMessageRecord> _deadLetterMessages = new List<ServiceBusMessageRecord>().AsQueryable();
-    IEnumerable<ServiceBusMessageRecord> _selectedDeadLetterMessages = [];
+    private IEnumerable<ServiceBusMessageRecord> _selectedDeadLetterMessages = [];
     private int _deadLetterPageIndex = 0;
     private long? _deadLetterCurrentSequenceNumber = null;
-    private Stack<long?> _deadLetterPageHistory = new();
+    private readonly Stack<long?> _deadLetterPageHistory = new();
     private bool _hasMoreDeadLetterMessages = true;
     private bool _isLoadingDeadLetter = false;
 
@@ -314,7 +315,7 @@
             );
 
             _activeMessages = messages.AsQueryable();
-            _hasMoreActiveMessages = messages.Count() >= _itemsPerPage;
+            _hasMoreActiveMessages = messages.Count >= _itemsPerPage;
         }
         catch (Exception ex)
         {
@@ -382,7 +383,7 @@
             );
 
             _deadLetterMessages = messages.AsQueryable();
-            _hasMoreDeadLetterMessages = messages.Count() >= _itemsPerPage;
+            _hasMoreDeadLetterMessages = messages.Count >= _itemsPerPage;
         }
         catch (Exception ex)
         {
@@ -470,106 +471,26 @@
         await RefreshDeadLetterMessagesAsync();
     }
 
-    private async Task ViewMessageDetails(ServiceBusMessageRecord message)
+    private async Task HandleResendResult(DialogResult result)
     {
-        var propertiesText = message.Properties.Any()
-            ? string.Join("<br/>", message.Properties.Select(p => $"{p.Key}: {p.Value}"))
-            : "No custom properties";
-
-        var deadLetterInfo = !string.IsNullOrEmpty(message.DeadLetterReason)
-            ? $"<br/><strong>Dead Letter Reason:</strong> {message.DeadLetterReason}<br/><strong>Description:</strong> {message.DeadLetterDescription}"
-            : string.Empty;
-
-        var correlationInfo = !string.IsNullOrEmpty(message.CorrelationId)
-            ? $"<strong>Correlation ID:</strong> {message.CorrelationId}<br/>"
-            : string.Empty;
-
-        var sessionInfo = !string.IsNullOrEmpty(message.SessionId)
-            ? $"<strong>Session ID:</strong> {message.SessionId}<br/>"
-            : string.Empty;
-
-        var messageContent = $@"
-            <div style='
-                font-family: monospace;
-                width: 60vw;
-                height: 60vh;
-                box-sizing: border-box;
-                overflow: hidden;'>
-                <div style='
-                    overflow-y: auto;
-                    max-height: calc(100% - 200px);
-                    padding-right: 5px;'>
-                        <strong>Timestamp:</strong> {message.Timestamp:yyyy-MM-dd HH:mm:ss}<br/>
-                        <strong>Status:</strong> {message.Status}<br/>
-                        <strong>Type:</strong> {message.MessageType}<br/>
-                        <strong>Sequence Number:</strong> {message.SequenceNumber}<br/>
-                        <strong>Delivery Count:</strong> {message.DeliveryCount}<br/>
-                        <strong>Time To Live:</strong> {message.TimeToLive}<br/>
-                        {correlationInfo}
-                        {sessionInfo}
-                        {deadLetterInfo}
-                        <br/>
-                        <strong>Custom Properties:</strong><br/>
-                        {propertiesText}
-                        <br/><br/>
-                        <strong>Body:</strong><br/>
-                        {FormatJsonForHtml(message.Body)}
-                </div>
-            </div>";
-
-        await DialogService.ShowMessageBoxAsync(new DialogParameters<MessageBoxContent>()
+        if (!result.Cancelled && result.Data is ServiceBusMessageRecord message)
         {
-            Content = new MessageBoxContent()
-            {
-                Title = $"Message ID: {message.MessageId}",
-                MarkupMessage = new MarkupString(messageContent)
-            },
-            PrimaryAction = "Close",
-            Width = "60vw",
-            Height = "60vh"
-        });
+            await ReSendMessageAsync(message);
+        }
     }
 
-    private static string FormatJsonForHtml(string json)
+    private async Task ViewMessageDetails(ServiceBusMessageRecord message)
     {
-        var messageBody = @"
-            <pre style='
-                background-color: #f5f5f5;
-                padding: 10px;
-                border-radius: 4px;
-                width: 100%;
-                max-height: 70vh;
-                overflow-x: auto;
-                overflow-y: auto;
-                white-space: pre-wrap;
-                word-wrap: break-word;
-                box-sizing: border-box;
-                margin: 0;'>
-            {messageBody}
-            </pre>";
-
-        try
+        var parameters = new DialogParameters()
         {
-            using var jdoc = JsonDocument.Parse(json);
-            json = JsonSerializer.Serialize(jdoc, new JsonSerializerOptions { WriteIndented = true });
-        }
-        catch
-        {
-            return messageBody.Replace("{messageBody}", System.Net.WebUtility.HtmlEncode(json));
-        }
+            Title = $"Message ID: {message.MessageId}",
+            Width = "800px",
+            Height = "auto",
+            OnDialogResult = DialogService.CreateDialogCallback(this, HandleResendResult)
+        };
 
-        var encoded = System.Net.WebUtility.HtmlEncode(json);
-
-        // keys
-        encoded = Regex.Replace(encoded, @"(&quot;.*?&quot;)(\s*:\s*)", "<span style='color:#A31515;'>$1</span>$2");
-        // string values
-        encoded = Regex.Replace(encoded, @"(:\s*)&quot;(.*?)&quot;", "$1<span style='color:#0451A5;'>&quot;$2&quot;</span>");
-        // numbers
-        encoded = Regex.Replace(encoded, @"(:\s*)(\b\d+(\.\d+)?\b)", "$1<span style='color:#098658;'>$2</span>");
-        // booleans/null
-        encoded = Regex.Replace(encoded, @"(:\s*)(true|false|null)", "$1<span style='color:#0000FF;'>$2</span>", RegexOptions.IgnoreCase);
-
-        return messageBody.Replace("{messageBody}", encoded);
+        var dialog = await DialogService.ShowDialogAsync<Home_ShowMessageDialog>(message, parameters);
+        await dialog.Result;
     }
 
     public void Dispose()
