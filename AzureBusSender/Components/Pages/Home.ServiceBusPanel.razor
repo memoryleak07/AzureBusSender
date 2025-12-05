@@ -1,5 +1,6 @@
 ﻿@using AzureBusSender.Components.Shared
 @using AzureBusSender.Factory
+@using AzureBusSender.Helpers
 @using AzureBusSender.Models
 @using AzureBusSender.Services
 @using Azure.Messaging.ServiceBus
@@ -8,7 +9,7 @@
 @using CsvHelper
 @using CsvHelper.Configuration
 @using System.Globalization
-@using static AzureBusSender.Helpers
+@using static AzureBusSender.Helpers.Helpers
 @implements IDisposable
 @inject AppSettingsState SettingsState
 @inject IServiceBusClientFactory ClientFactory
@@ -212,11 +213,20 @@
 
     private async Task ReadFileContentAsync()
     {
+        if (File?.Size == 0)
+        {
+            await _messageBar.ShowMessageAsync("The uploaded file is empty.", MessageIntent.Warning);
+            File = null;
+            _progressPercent = null;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
         if (File?.LocalFile?.Exists is true)
         {
             using var reader = new StreamReader(File.LocalFile.OpenRead());
             Content.MessageBody = await reader.ReadToEndAsync();
-            Content.MessageType = Helpers.DetectMessageType(Content.MessageBody);
+            Content.MessageType = DetectMessageType(Content.MessageBody);
         }
     }
 
@@ -243,8 +253,14 @@
 
         try
         {
-            Helpers.ValidateMessageBody(Content.MessageBody, Content.MessageType);
-            await _senderService.SendMessageAsync(Content, cancellationToken);
+            ValidateMessageBody(Content.MessageBody, Content.MessageType);
+
+            await (Content.MessageType switch
+            {
+                Models.MessageType.TextCsv => _senderService.SendMessagesAsync(ReadMessagesFromCsv(Content.MessageBody), cancellationToken),
+                _ => _senderService.SendMessageAsync(Content, cancellationToken)
+            });
+
             await _messageBar.ShowMessageAsync("Message sent successfully!", MessageIntent.Success);
         }
         catch (OperationCanceledException)
@@ -260,6 +276,24 @@
             _isSending = false;
             await InvokeAsync(StateHasChanged);
         }
+    }
+
+
+    // TODO: should be moved to another class
+    public IList<ServiceBusMessageData> ReadMessagesFromCsv(string content)
+    {
+        var config = new CsvConfiguration(CultureInfo.InvariantCulture)
+        {
+            HasHeaderRecord = true
+        };
+
+        using var reader = new StringReader(content);
+        using var csvReader = new CsvReader(reader, config);
+
+        csvReader.Context.RegisterClassMap<ServiceBusMessageDataCsvMap>();
+        var messages = csvReader.GetRecords<ServiceBusMessageData>().ToList();
+
+        return messages;
     }
 
     public void Dispose()

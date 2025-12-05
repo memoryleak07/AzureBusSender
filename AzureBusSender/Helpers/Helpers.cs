@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Xml;
 
-namespace AzureBusSender;
+namespace AzureBusSender.Helpers;
 
 public static class Helpers
 {

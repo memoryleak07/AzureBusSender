@@ -13,7 +13,7 @@ public class ServiceBusMessageData
 
     public string MessageType { get; set; } = Models.MessageType.TextPlain;
     public string MessageBody { get; set; } = string.Empty;
-    public List<CustomProperty> CustomProperties { get; set; } = new();
+    public List<CustomProperty> CustomProperties { get; set; } = [];
     public string MessageId { get; set; } = string.Empty;
     public string CorrelationId { get; set; } = string.Empty;
     public string SessionId { get; set; } = string.Empty;
