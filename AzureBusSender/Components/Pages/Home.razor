@@ -218,7 +218,6 @@
 
 @code {
     private readonly CancellationTokenSource _cts = new();
-    private ServiceBusSetting? _connection;
     private IDialogReference? _dialog;
     private IServiceBusReaderService? _readerService;
     private IServiceBusSenderService? _senderService;
@@ -246,16 +245,15 @@
 
     protected override async Task OnInitializedAsync()
     {
-        _connection = SettingsState.GetSelectedConnection();
-        if (_connection is null)
+        var connectionName = SettingsState?.CurrentConnection?.ConnectionName;
+        if (connectionName is null)
         {
             _resultMessage = "No Service Bus connection selected.";
             _messageIntent = MessageIntent.Error;
             return;
         }
-
-        _readerService ??= ClientFactory.GetReaderService(_connection.ConnectionName);
-        _senderService ??= ClientFactory.GetSenderService(_connection.ConnectionName);
+        _readerService ??= ClientFactory.GetReaderService(connectionName);
+        _senderService ??= ClientFactory.GetSenderService(connectionName);
 
         await RefreshActiveMessagesAsync();
         await RefreshDeadLetterMessagesAsync();
@@ -399,7 +397,7 @@
 
     private async Task ReSendMessageAsync(ServiceBusMessageRecord selectedMessage)
     {
-        _senderService ??= ClientFactory.GetSenderService(_connection?.ConnectionName);
+        _senderService ??= ClientFactory.GetSenderService(SettingsState?.CurrentConnection?.ConnectionName);
         if (_senderService is null)
         {
             _resultMessage = "Please select a Service Bus sender connection.";
@@ -424,7 +422,7 @@
             return;
         }
 
-        _senderService ??= ClientFactory.GetSenderService(_connection?.ConnectionName);
+        _senderService ??= ClientFactory.GetSenderService(SettingsState?.CurrentConnection?.ConnectionName);
         if (_senderService is null)
         {
             _resultMessage = "Please select a Service Bus sender connection.";

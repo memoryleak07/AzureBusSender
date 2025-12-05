@@ -5,9 +5,13 @@
 @using Azure.Messaging.ServiceBus
 @using System.Text.Json
 @using System.Xml
+@using CsvHelper
+@using CsvHelper.Configuration
+@using System.Globalization
+@using static AzureBusSender.Helpers
 @implements IDisposable
 @inject AppSettingsState SettingsState
-@inject IServiceBusClientFactory ServiceBusClientFactory
+@inject IServiceBusClientFactory ClientFactory
 @implements IDialogContentComponent
 
 <FluentDialogBody>
@@ -15,74 +19,135 @@
 
         <MessageBarComponent @ref="_messageBar" />
 
-        <FluentSelect TOption="@Models.MessageType"
-                      @bind-Value="Content.MessageType"
-                      Label="Message Type"
-                      Style="width: 100%;">
-            <FluentOption Value="@Models.MessageType.TextPlain">TEXT</FluentOption>
-            <FluentOption Value="@Models.MessageType.ApplicationXml">XML</FluentOption>
-            <FluentOption Value="@Models.MessageType.ApplicationJson">JSON</FluentOption>
-        </FluentSelect>
+        <fieldset @key="@Guid.NewGuid()" disabled="@_isAreaDisabled" style="border: none; padding: 0; margin: 0; min-inline-size: 100%;">
+            <FluentSelect TOption="@Models.MessageType"
+                          @bind-Value="Content.MessageType"
+                          Label="Message Type"
+                          Style="width: 100%;">
+                <FluentOption Value="@Models.MessageType.TextPlain">@Models.MessageType.TextPlain</FluentOption>
+                <FluentOption Value="@Models.MessageType.TextCsv">@Models.MessageType.TextCsv</FluentOption>
+                <FluentOption Value="@Models.MessageType.ApplicationXml">@Models.MessageType.ApplicationXml</FluentOption>
+                <FluentOption Value="@Models.MessageType.ApplicationJson">@Models.MessageType.ApplicationJson</FluentOption>
+            </FluentSelect>
 
-        <FluentTextArea @bind-Value="@Content.MessageBody"
-                        Required
-                        Label="Message Body"
-                        Rows="10"
-                        Style="width: 100%; flex: 1;"
-                        Placeholder="Enter your message here..." />
+            <FluentTextArea @bind-Value="@Content.MessageBody"
+                            Required
+                            Label="Message Body"
+                            Rows="10"
+                            Style="width: 100%; flex: 1;"
+                            Placeholder="Enter your message here..." />
+        </fieldset>
 
-        <FluentAccordion Style="width:100%">
-            <FluentAccordionItem Id="custom_properties" Heading="Custom Properties" Expanded="false">
-                <FluentStack Orientation="Orientation.Vertical">
-                    @foreach (var prop in Content.CustomProperties)
-                    {
-                        <FluentStack Orientation="Orientation.Horizontal" Style="gap: 10px; align-items: center;">
-                            <FluentTextField @bind-Value="@prop.Key"
-                                             Placeholder="Property Key"
-                                             Style="flex: 1;" />
-                            <FluentTextField @bind-Value="@prop.Value"
-                                             Placeholder="Property Value"
-                                             Style="flex: 1;" />
-                            <FluentButton Appearance="Appearance.Lightweight"
-                                          IconStart="@(new Icons.Regular.Size20.Delete())"
-                                          @onclick="@(() => RemoveProperty(prop))" />
-                        </FluentStack>
-                    }
-                    <FluentButton Appearance="Appearance.Outline"
-                                  @onclick="AddProperty"
-                                  IconStart="@(new Icons.Regular.Size20.Add())">
-                        Add Property
-                    </FluentButton>
-                </FluentStack>
-            </FluentAccordionItem>
+        <FluentInputFile @ref="@_myFileUploader"
+                         DragDropZoneVisible="false"
+                         Mode="InputFileMode.SaveToTemporaryFolder"
+                         Multiple="false"
+                         AnchorId="MyUploadButton"
+                         MaximumFileSize="@(100 * 1024 * 1024)"
+                         Accept=".csv, .txt"
+                         OnProgressChange="@(e => 
+                        {
+                             _progressPercent = e.ProgressPercent;
+                         })"
+                         OnCompleted="@(file => OnCompletedAsync(file))" />
 
-            <FluentAccordionItem Id="avanced_options" Heading="Advanced Options" Expanded="false" >
-                <FluentStack Orientation="Orientation.Vertical">
-                    <FluentTextField @bind-Value="@Content.MessageId"
-                                     Label="Message ID (Optional)"
-                                     Style="width: 100%;"
-                                     Placeholder="Auto-generated if empty" />
+        <FluentProgress Min="0" Max="100" Visible="@(_progressPercent > 0)" Value="@_progressPercent" />
+@*      <FluentLabel Alignment="HorizontalAlignment.Center">
+            @progressTitle
+        </FluentLabel> *@
+        <FluentStack Orientation="Orientation.Horizontal" Style="height: 100%; gap: 15px;">
 
-                    <FluentTextField @bind-Value="@Content.CorrelationId"
-                                     Label="Correlation ID (Optional)"
-                                     Style="width: 100%;"
-                                     Placeholder="Correlation identifier" />
+            <FluentButton Id="MyUploadButton" 
+                Appearance="Appearance.Accent" 
+                IconStart="@(new Icons.Regular.Size20.ArrowUpload())" 
+                Disabled="@(_isSending || File is not null)"
+                Title="Upload file">
+                Upload file
+            </FluentButton>
 
-                    <FluentTextField @bind-Value="@Content.SessionId"
-                                     Label="Session ID (Optional)"
-                                     Style="width: 100%;"
-                                     Placeholder="For session-enabled queues" />
+            <FluentButton Appearance="Appearance.Accent"
+                          IconStart="@(new Icons.Regular.Size20.Delete())"
+                          @onclick="@(() => RemoveFileAsync())"
+                          Disabled="@(_isSending || File is null)"
+                          Title="Delete file">
+                Delete file
+            </FluentButton>
+        </FluentStack>
 
-                    <FluentNumberField @bind-Value="@Content.TimeToLive"
-                                       Label="Time To Live (seconds, 0 = default)"
-                                       Style="width: 100%;" />
+        @if (File is not null)
+        {
+            <h4>File uploaded:</h4>
+            <ul>
+                <li>
+                    <b>@File.Name</b> 🔹
+                    @($"{Decimal.Divide(File.Size, 1024):N} KB") 🔹
+                    @File.ContentType 🔹
+                    @File.LocalFile?.FullName
+                    @File.ErrorMessage
+                </li>
+            </ul>
+        }
 
-                    <FluentNumberField @bind-Value="@Content.ScheduledEnqueueTime"
-                                       Label="Scheduled Enqueue Time (seconds from now, 0 = immediate)"
-                                       Style="width: 100%;" />
-                </FluentStack>
-            </FluentAccordionItem>
-        </FluentAccordion>
+        <fieldset @key="@Guid.NewGuid()" disabled="@_isAreaDisabled" style="border: none; padding: 0; margin: 0; min-inline-size: 100%;">
+            <FluentAccordion Style="width:100%">
+                <FluentAccordionItem Id="custom_properties" 
+                        Heading="Custom Properties" 
+                        Expanded="false"
+                        Style="@(_isAreaDisabled ? "pointer-events: none; opacity: 0.5;" : "")">
+                    <FluentStack Orientation="Orientation.Vertical">
+                        @foreach (var prop in Content.CustomProperties)
+                        {
+                            <FluentStack Orientation="Orientation.Horizontal" Style="gap: 10px; align-items: center;">
+                                <FluentTextField @bind-Value="@prop.Key"
+                                                 Placeholder="Property Key"
+                                                 Style="flex: 1;" />
+                                <FluentTextField @bind-Value="@prop.Value"
+                                                 Placeholder="Property Value"
+                                                 Style="flex: 1;" />
+                                <FluentButton Appearance="Appearance.Lightweight"
+                                              IconStart="@(new Icons.Regular.Size20.Delete())"
+                                              @onclick="@(() => RemoveProperty(prop))" />
+                            </FluentStack>
+                        }
+                        <FluentButton Appearance="Appearance.Outline"
+                                      @onclick="AddProperty"
+                                      IconStart="@(new Icons.Regular.Size20.Add())">
+                            Add Property
+                        </FluentButton>
+                    </FluentStack>
+                </FluentAccordionItem>
+
+                <FluentAccordionItem Id="advanced_options" 
+                        Heading="Advanced Options"
+                        Expanded="false"
+                        Style="@(_isAreaDisabled ? "pointer-events: none; opacity: 0.5;" : "")">
+                    <FluentStack Orientation="Orientation.Vertical">
+                        <FluentTextField @bind-Value="@Content.MessageId"
+                                         Label="Message ID (Optional)"
+                                         Style="width: 100%;"
+                                         Placeholder="Auto-generated if empty" />
+
+                        <FluentTextField @bind-Value="@Content.CorrelationId"
+                                         Label="Correlation ID (Optional)"
+                                         Style="width: 100%;"
+                                         Placeholder="Correlation identifier" />
+
+                        <FluentTextField @bind-Value="@Content.SessionId"
+                                         Label="Session ID (Optional)"
+                                         Style="width: 100%;"
+                                         Placeholder="For session-enabled queues" />
+
+                        <FluentNumberField @bind-Value="@Content.TimeToLive"
+                                           Label="Time To Live (seconds, 0 = default)"
+                                           Style="width: 100%;" />
+
+                        <FluentNumberField @bind-Value="@Content.ScheduledEnqueueTime"
+                                           Label="Scheduled Enqueue Time (seconds from now, 0 = immediate)"
+                                           Style="width: 100%;" />
+                    </FluentStack>
+                </FluentAccordionItem>
+            </FluentAccordion>
+        </fieldset>
 
     </FluentStack>
 </FluentDialogBody>
@@ -106,9 +171,54 @@
     [Parameter]
     public ServiceBusMessageData Content { get; set; } = new();
 
+    private IServiceBusSenderService? _senderService;
     private MessageBarComponent _messageBar = new();
     private readonly CancellationTokenSource _cts = new();
     private bool _isSending = false;
+    private bool _isAreaDisabled => File is not null || _isSending;
+
+    private FluentInputFile? _myFileUploader;
+    private int? _progressPercent;
+    private FluentInputFileEventArgs? File;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _senderService ??= ClientFactory.GetSenderService(SettingsState?.CurrentConnection?.ConnectionName);
+    }
+
+    private async Task OnCompletedAsync(IEnumerable<FluentInputFileEventArgs> files)
+    {
+        File = files.FirstOrDefault();
+        if (File is not null)
+        {
+            _progressPercent = _myFileUploader!.ProgressPercent;
+        }
+
+        await ReadFileContentAsync();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RemoveFileAsync()
+    {
+        if (File?.LocalFile?.Exists is true)
+        {
+            File.LocalFile.Delete();
+        }
+
+        File = null;
+        Content = new();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ReadFileContentAsync()
+    {
+        if (File?.LocalFile?.Exists is true)
+        {
+            using var reader = new StreamReader(File.LocalFile.OpenRead());
+            Content.MessageBody = await reader.ReadToEndAsync();
+            Content.MessageType = Helpers.DetectMessageType(Content.MessageBody);
+        }
+    }
 
     private void AddProperty()
     {
@@ -120,62 +230,21 @@
         Content.CustomProperties.Remove(prop);
     }
 
-    private void ValidateMessageBody()
-    {
-        if (string.IsNullOrWhiteSpace(Content.MessageBody))
-        {
-            throw new InvalidOperationException("Message body is required");
-        }
-
-        try
-        {
-            if (Content.MessageType is Models.MessageType.ApplicationJson)
-            {
-                JsonDocument.Parse(Content.MessageBody);
-            }
-            else if (Content.MessageType is Models.MessageType.ApplicationXml)
-            {
-                new XmlDocument().LoadXml(Content.MessageBody);
-            }
-        }
-        catch (JsonException)
-        {
-            throw new InvalidOperationException("Invalid JSON format");
-        }
-        catch (XmlException)
-        {
-            throw new InvalidOperationException("Invalid XML format");
-        }
-    }
-
     private async Task SendMessageAsync(CancellationToken cancellationToken)
     {
-        if (!SettingsState.IsConfigured)
+        if (_senderService is null || !SettingsState.IsConfigured)
         {
-            await _messageBar.ShowMessageAsync("Service Bus is not configured. Please configure it in Settings.", MessageIntent.Error);
+            await _messageBar.ShowMessageAsync("No Service Bus sender available. Please check your settings.", MessageIntent.Error);
             return;
         }
 
         _isSending = true;
-        StateHasChanged();
+        await InvokeAsync(StateHasChanged);
+
         try
         {
-            ValidateMessageBody();
-
-            var connection = SettingsState.GetSelectedConnection();
-            if (connection is null)
-            {
-                await _messageBar.ShowMessageAsync("No Service Bus connection selected. Please check your settings.", MessageIntent.Error);
-                return;
-            }
-            var sender = ServiceBusClientFactory.GetSenderService(connection.ConnectionName);
-            if (sender is null)
-            {
-                await _messageBar.ShowMessageAsync("Failed to create Service Bus sender. Please check your settings.", MessageIntent.Error);
-                return;
-            }
-
-            await sender.SendMessageAsync(Content, cancellationToken);
+            Helpers.ValidateMessageBody(Content.MessageBody, Content.MessageType);
+            await _senderService.SendMessageAsync(Content, cancellationToken);
             await _messageBar.ShowMessageAsync("Message sent successfully!", MessageIntent.Success);
         }
         catch (OperationCanceledException)

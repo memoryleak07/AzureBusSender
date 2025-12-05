@@ -26,6 +26,7 @@ public class AppSettingsState
         }
     }
 
+    public ServiceBusSetting? CurrentConnection => Settings.FirstOrDefault(s => s.Selected);
     public IList<ServiceBusSetting> Settings { get; private set; } = [];
     public event Action? OnChange;
 

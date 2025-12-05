@@ -24,6 +24,7 @@ public class ServiceBusMessageData
 public class MessageType
 {
     public const string TextPlain = "text/plain";
+    public const string TextCsv = "text/csv";
     public const string ApplicationXml = "application/xml";
     public const string ApplicationJson = "application/json";
 }

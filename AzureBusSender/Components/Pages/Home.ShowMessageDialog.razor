@@ -80,15 +80,15 @@
                 <strong>Sequence Number:</strong> {message.SequenceNumber}<br/>
                 <strong>Delivery Count:</strong> {message.DeliveryCount}<br/>
                 <strong>Time To Live:</strong> {message.TimeToLive}<br/>
-                {correlationInfo}
-                {sessionInfo}
-                {deadLetterInfo}
+            {correlationInfo}
+            {sessionInfo}
+            {deadLetterInfo}
                 <br/>
                 <strong>Custom Properties:</strong><br/>
-                {propertiesText}
+            {propertiesText}
                 <br/><br/>
                 <strong>Body:</strong><br/>
-                {FormatJsonForHtml(message.Body)}
+            {FormatJsonForHtml(message.Body)}
             </div>";
     }
 
@@ -108,15 +108,13 @@
 
     private static string FormatJsonForHtml(string json)
     {
-        try
-        {
-            using var jdoc = JsonDocument.Parse(json);
-            json = JsonSerializer.Serialize(jdoc, new JsonSerializerOptions { WriteIndented = true });
-        }
-        catch
+        if (!Helpers.IsValidCsv(json))
         {
             return MessageBody.Replace("{MessageBody}", System.Net.WebUtility.HtmlEncode(json));
         }
+
+        using var jdoc = JsonDocument.Parse(json);
+        json = JsonSerializer.Serialize(jdoc, new JsonSerializerOptions { WriteIndented = true });
 
         var encoded = System.Net.WebUtility.HtmlEncode(json);
 
